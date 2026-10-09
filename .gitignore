@@ -16,6 +16,7 @@ build/
 node_modules/
 dist/
 .vite/
+*.tsbuildinfo
 
 # IDE and operating system files
 .idea/

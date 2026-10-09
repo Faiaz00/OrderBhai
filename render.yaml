@@ -1,0 +1,81 @@
+databases:
+  - name: orderbhai-staging-db
+    plan: free
+    databaseName: orderbhai
+    user: orderbhai
+    region: singapore
+
+services:
+  - type: web
+    name: orderbhai-api
+    runtime: docker
+    rootDir: api
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    branch: develop
+    plan: free
+    region: singapore
+    healthCheckPath: /actuator/health
+    envVars:
+      - key: DB_HOST
+        fromDatabase:
+          name: orderbhai-staging-db
+          property: host
+      - key: DB_PORT
+        fromDatabase:
+          name: orderbhai-staging-db
+          property: port
+      - key: DB_NAME
+        fromDatabase:
+          name: orderbhai-staging-db
+          property: database
+      - key: DATABASE_USERNAME
+        fromDatabase:
+          name: orderbhai-staging-db
+          property: user
+      - key: DATABASE_PASSWORD
+        fromDatabase:
+          name: orderbhai-staging-db
+          property: password
+      - key: FIREBASE_PROJECT_ID
+        sync: false
+      - key: CORS_ALLOWED_ORIGINS
+        value: https://orderbhai-web.onrender.com
+      - key: CLOUDINARY_CLOUD_NAME
+        sync: false
+      - key: CLOUDINARY_API_KEY
+        sync: false
+      - key: CLOUDINARY_API_SECRET
+        sync: false
+      - key: CLOUDINARY_UPLOAD_PRESET
+        sync: false
+      - key: LLM_CHAT_COMPLETIONS_URL
+        sync: false
+      - key: LLM_API_KEY
+        sync: false
+      - key: LLM_MODEL
+        sync: false
+  - type: web
+    name: orderbhai-web
+    runtime: static
+    rootDir: web
+    branch: develop
+    buildCommand: npm ci && npm run build
+    staticPublishPath: dist
+    plan: free
+    region: singapore
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html
+    envVars:
+      - key: VITE_API_BASE_URL
+        value: https://orderbhai-api.onrender.com/api/v1
+      - key: VITE_FIREBASE_API_KEY
+        sync: false
+      - key: VITE_FIREBASE_AUTH_DOMAIN
+        sync: false
+      - key: VITE_FIREBASE_PROJECT_ID
+        sync: false
+      - key: VITE_FIREBASE_APP_ID
+        sync: false

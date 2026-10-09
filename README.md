@@ -1,8 +1,8 @@
 # OrderBhai
 
-OrderBhai is a planned order-management app for F-commerce sellers. It is designed to help sellers manage products, stock, customers, orders, delivery, and business reporting from a mobile-friendly interface.
+OrderBhai is an order-management app for F-commerce sellers. It helps sellers manage products, stock, customers, orders, delivery, and business reporting from a mobile-friendly interface.
 
-> **Project status:** Planning and repository scaffold only. Application code, local run commands, and deployments have not been added yet. See the [implementation plan](./OrderBhai%20Implementation%20Plan.md) and [task list](./OrderBhai%20Task%20List.md).
+> **Project status:** Phase 1 MVP implementation is in progress. Configure external service credentials and run the verification steps below before using it in staging or production. See the [implementation plan](./OrderBhai%20Implementation%20Plan.md) and [task list](./OrderBhai%20Task%20List.md).
 
 ## Planned features
 
@@ -26,37 +26,36 @@ OrderBhai is a planned order-management app for F-commerce sellers. It is design
 | Email | Brevo transactional API |
 | Hosting | Render |
 
-These are the current planning decisions and may be revised as implementation proceeds. The LLM provider, final product name/domain, Bangla translation ownership, and legal review are still open items.
+The LLM integration uses a configurable OpenAI-compatible chat-completions endpoint so the provider can be selected through server-side configuration.
 
 ## Repository layout
 
 ```text
 .
-├── api/                 # Spring Boot REST API
-│   └── src/
-│       ├── main/
-│       │   ├── java/com/orderbhai/
-│       │   │   ├── admin/ auth/ billing/ common/ notification/
-│       │   │   ├── ai/ customer/ order/ product/ report/ shop/
-│       │   └── resources/db/migration/
-│       └── test/java/com/orderbhai/
+├── api/                 # Spring Boot REST API and Flyway migrations
 ├── web/                 # React + TypeScript single-page app
-│   ├── public/
-│   └── src/
-│       ├── app/ components/ features/
-│       └── lib/ services/ types/
-├── infra/               # Local and deployment infrastructure
+├── infra/               # Docker Compose local environment
+├── task-descriptions/   # Task briefs
 ├── OrderBhai Implementation Plan.md
 └── OrderBhai Task List.md
 ```
 
-The `web`, `api`, and `infra` folders currently contain scaffold placeholders; the application and infrastructure files will be added in their planned phases.
-
 ## Getting started
 
-There is no runnable application yet. Begin with **Phase 0 — Foundation** in the [implementation plan](./OrderBhai%20Implementation%20Plan.md), which covers the frontend and backend setup, local PostgreSQL, authentication, and staging deployment.
+Use Node.js 22 and Docker Compose, copy `.env.example` to `.env`, and set the development Firebase web config and `FIREBASE_PROJECT_ID`. Optional Cloudinary credentials (including a preset restricted to image/jpeg, image/png, and image/webp with a 5 MB maximum) enable product image upload; the LLM settings enable chat parsing. Without LLM settings, order entry remains available manually.
 
-Once implemented, the planned local development environment will use Docker Compose for PostgreSQL, a Firebase development project, and separate web/API applications. Keep service credentials in local environment files that are excluded from Git, and use managed environment variables for deployed environments. Never commit secrets.
+Run the PostgreSQL, API, and web app together:
+
+```sh
+cp .env.example .env
+docker compose -f infra/docker-compose.yml up --build
+```
+
+Open `http://localhost:5173`. The API is available at `http://localhost:8080/api/v1`; health is at `http://localhost:8080/actuator/health`. Flyway applies schema migrations at API startup.
+
+The API requires Firebase ID tokens, and every shop-scoped request must carry `X-Shop-Id`. For direct builds, run `./mvnw test` from `api/` and `npm ci && npm run build` from `web/`. In a deployed environment set `SPRING_DATASOURCE_URL` to a JDBC PostgreSQL URL (or `DB_HOST`, `DB_PORT`, and `DB_NAME`), `DATABASE_USERNAME`, `DATABASE_PASSWORD`, `FIREBASE_PROJECT_ID`, `CORS_ALLOWED_ORIGINS`, and the optional integration variables from `.env.example`. Keep secrets only in local ignored `.env` files or managed deployment secrets.
+
+`render.yaml` defines an auto-deployed staging database, API, and static frontend on the `develop` branch. Connect the blueprint in Render, populate all `sync: false` Firebase variables, and confirm the Render service names/URLs match the CORS and frontend API settings. A real-device acceptance run still needs to be performed against the resulting staging deployment.
 
 ## Development workflow
 
@@ -66,6 +65,16 @@ Once implemented, the planned local development environment will use Docker Comp
 - Verify tenant isolation for every shop-scoped API.
 - Test responsive layouts at 360px in both Bangla and English.
 - See the [task list](./OrderBhai%20Task%20List.md) for the phased work breakdown and completion checks.
+
+## Current MVP behavior
+
+- Firebase-authenticated session sync and shop creation with the creator as Owner
+- Shop-scoped product and customer APIs, product image signing, normalized phone matching, and customer risk summary
+- Order create/list/detail, status history, server-validated status transitions, atomic stock updates, and courier print data
+- Chat parsing through a configured OpenAI-compatible endpoint; parser output is validated and never auto-saved
+- Daily/monthly sales and profit summary, and server-side free-plan order limit
+
+Staging deployment, real-device happy-path testing, and verification of external Firebase, Cloudinary, and LLM credentials still require project-specific setup.
 
 ## Core business rules
 

@@ -1,0 +1,60 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: orderbhai
+      POSTGRES_USER: ${DATABASE_USERNAME:-orderbhai}
+      POSTGRES_PASSWORD: ${DATABASE_PASSWORD:-orderbhai}
+    ports:
+      - "5432:5432"
+    volumes:
+      - orderbhai-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DATABASE_USERNAME:-orderbhai} -d orderbhai"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build:
+      context: ../api
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/orderbhai
+      DATABASE_USERNAME: ${DATABASE_USERNAME:-orderbhai}
+      DATABASE_PASSWORD: ${DATABASE_PASSWORD:-orderbhai}
+      FIREBASE_PROJECT_ID: ${FIREBASE_PROJECT_ID:-local-development}
+      CORS_ALLOWED_ORIGINS: http://localhost:5173
+      CLOUDINARY_CLOUD_NAME: ${CLOUDINARY_CLOUD_NAME:-}
+      CLOUDINARY_API_KEY: ${CLOUDINARY_API_KEY:-}
+      CLOUDINARY_API_SECRET: ${CLOUDINARY_API_SECRET:-}
+      CLOUDINARY_UPLOAD_PRESET: ${CLOUDINARY_UPLOAD_PRESET:-}
+      LLM_CHAT_COMPLETIONS_URL: ${LLM_CHAT_COMPLETIONS_URL:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-}
+    ports:
+      - "8080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  web:
+    image: node:20-alpine
+    working_dir: /app
+    command: sh -c "npm ci && npm run dev -- --host 0.0.0.0"
+    volumes:
+      - ../web:/app
+      - orderbhai-web-node-modules:/app/node_modules
+    environment:
+      VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://localhost:8080/api/v1}
+      VITE_FIREBASE_API_KEY: ${VITE_FIREBASE_API_KEY:-}
+      VITE_FIREBASE_AUTH_DOMAIN: ${VITE_FIREBASE_AUTH_DOMAIN:-}
+      VITE_FIREBASE_PROJECT_ID: ${VITE_FIREBASE_PROJECT_ID:-}
+      VITE_FIREBASE_APP_ID: ${VITE_FIREBASE_APP_ID:-}
+    ports:
+      - "5173:5173"
+    depends_on:
+      - api
+
+volumes:
+  orderbhai-postgres:
+  orderbhai-web-node-modules:
