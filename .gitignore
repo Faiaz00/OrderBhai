@@ -1,0 +1,25 @@
+# Environment variables and credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+service-account*.json
+
+# Java / Gradle / Maven
+target/
+build/
+.gradle/
+*.class
+
+# Node / frontend build output
+node_modules/
+dist/
+.vite/
+
+# IDE and operating system files
+.idea/
+.vscode/*
+!.vscode/extensions.json
+.DS_Store
+Thumbs.db
