@@ -41,20 +41,8 @@ services:
         sync: false
       - key: CORS_ALLOWED_ORIGINS
         value: https://orderbhai-web.onrender.com
-      - key: CLOUDINARY_CLOUD_NAME
-        sync: false
-      - key: CLOUDINARY_API_KEY
-        sync: false
-      - key: CLOUDINARY_API_SECRET
-        sync: false
-      - key: CLOUDINARY_UPLOAD_PRESET
-        sync: false
-      - key: LLM_CHAT_COMPLETIONS_URL
-        sync: false
-      - key: LLM_API_KEY
-        sync: false
-      - key: LLM_MODEL
-        sync: false
+      - key: WEB_APP_URL
+        value: https://orderbhai-web.onrender.com
   - type: web
     name: orderbhai-web
     runtime: static
@@ -71,6 +59,8 @@ services:
     envVars:
       - key: VITE_API_BASE_URL
         value: https://orderbhai-api.onrender.com/api/v1
+      - key: VITE_LOCAL_MODE
+        value: "false"
       - key: VITE_FIREBASE_API_KEY
         sync: false
       - key: VITE_FIREBASE_AUTH_DOMAIN
