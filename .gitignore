@@ -2,9 +2,12 @@
 .env
 .env.*
 !.env.example
+web/.env.local
 *.pem
 *.key
 service-account*.json
+web/playwright-report/
+web/test-results/
 
 # Java / Gradle / Maven
 target/

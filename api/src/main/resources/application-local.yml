@@ -1,0 +1,7 @@
+app:
+  auth:
+    mode: local
+
+spring:
+  flyway:
+    enabled: true

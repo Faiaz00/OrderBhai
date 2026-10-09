@@ -20,7 +20,8 @@ public class TenantService {
         }
         Boolean member = jdbc.queryForObject(
                 "select exists(select 1 from shop_members sm join users u on u.id = sm.user_id " +
-                        "where u.firebase_uid = ? and sm.shop_id = ?)",
+                        "join shops s on s.id = sm.shop_id " +
+                        "where u.firebase_uid = ? and sm.shop_id = ? and s.deleted_at is null)",
                 Boolean.class, uid, shopId);
         if (!Boolean.TRUE.equals(member)) {
             throw new ApiException(HttpStatus.FORBIDDEN, "SHOP_ACCESS_DENIED", "You do not have access to this shop");

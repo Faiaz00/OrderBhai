@@ -36,6 +36,7 @@ input:focus, select:focus, textarea:focus { border-color: #138264; box-shadow: 0
 .primary:hover { background: #095e48; }
 .secondary { color: #0b6b53; background: #eaf5ef; }
 .quiet, .text-button { color: #426255; background: transparent; border: 0; padding: 9px; }
+.danger { color: #fff; background: #a73535; border: 0; border-radius: 8px; padding: 11px 15px; font-weight: 700; }
 .text-button { display: block; width: 100%; margin-top: 8px; }
 .form-stack { display: grid; gap: 16px; }
 .login-card { width: min(100% - 32px, 420px); padding: 28px; }
@@ -91,7 +92,9 @@ td small { display: block; margin-top: 4px; color: #819087; }
   .sidebar nav { display: flex; overflow-x: auto; margin-top: 10px; }
   .nav-item { white-space: nowrap; padding: 9px 11px; font-size: 13px; }
   .content { margin: 0; padding: 18px 14px 32px; }
-  .mobile-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 22px; }
+  .mobile-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 22px; }
+  .mobile-header select { flex: 1; width: auto; min-width: 85px; }
+  .mobile-header button { padding: 6px; font-size: 12px; }
   .page { gap: 15px; }
   .metrics { grid-template-columns: 1fr; gap: 9px; }
   .metric { display: flex; justify-content: space-between; align-items: center; padding: 14px; }

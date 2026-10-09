@@ -6,6 +6,8 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.orderbhai.common.ApiException;
 import com.orderbhai.common.TenantService;
 import com.orderbhai.customer.PhoneNumber;
+import com.orderbhai.platform.SharedRiskService;
+import com.orderbhai.platform.NotificationService;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.Max;
@@ -22,6 +24,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.client.RestClient;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
@@ -35,11 +38,13 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
 @RestController
+@Validated
 @RequestMapping("/api/v1")
 public class OrderController {
     private static final Logger logger = LoggerFactory.getLogger(OrderController.class);
@@ -61,10 +66,14 @@ public class OrderController {
     private final String llmEndpoint;
     private final String llmApiKey;
     private final String llmModel;
+    private final SharedRiskService sharedRisk;
+    private final NotificationService notifications;
 
     public OrderController(
             JdbcTemplate jdbc, TenantService tenants, RestClient.Builder restClientBuilder,
             ObjectMapper objectMapper,
+            SharedRiskService sharedRisk,
+            NotificationService notifications,
             @Value("${app.llm.endpoint:}") String llmEndpoint,
             @Value("${app.llm.api-key:}") String llmApiKey,
             @Value("${app.llm.model:}") String llmModel) {
@@ -75,6 +84,8 @@ public class OrderController {
         requestFactory.setReadTimeout(Duration.ofSeconds(15));
         this.restClient = restClientBuilder.requestFactory(requestFactory).build();
         this.objectMapper = objectMapper;
+        this.sharedRisk = sharedRisk;
+        this.notifications = notifications;
         this.llmEndpoint = llmEndpoint;
         this.llmApiKey = llmApiKey;
         this.llmModel = llmModel;
@@ -97,15 +108,20 @@ public class OrderController {
                 """, shopId, request.customer().name().trim(), phone, blankToNull(request.customer().address()));
         UUID customerId = jdbc.queryForObject(
                 "select id from customers where shop_id = ? and phone = ?", UUID.class, shopId, phone);
+        ensureNotBlocked(shopId, customerId);
 
         long subtotal = 0;
         List<ResolvedItem> resolvedItems = new ArrayList<>();
         for (OrderItemRequest item : request.items()) {
             if (item.productId() == null) {
+                if (item.variantId() != null) {
+                    throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_VARIANT",
+                            "A variant must belong to a selected product");
+                }
                 String name = requireText(item.name(), "Unmatched items need a name");
                 long unitPrice = requireNonNegative(item.unitPricePaisa(), "Unmatched items need a price");
                 long costPrice = item.costPricePaisa() == null ? 0 : requireNonNegative(item.costPricePaisa(), "Cost must not be negative");
-                resolvedItems.add(new ResolvedItem(null, name, item.quantity(), unitPrice, costPrice));
+                resolvedItems.add(new ResolvedItem(null, null, name, item.quantity(), unitPrice, costPrice));
             } else {
                 Map<String, Object> product = jdbc.query("""
                                 select id, name, selling_price_paisa, cost_price_paisa
@@ -120,7 +136,11 @@ public class OrderController {
                 if (product == null) {
                     throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_PRODUCT", "An order product is unavailable");
                 }
-                resolvedItems.add(new ResolvedItem((UUID) product.get("id"), (String) product.get("name"),
+                if (item.variantId() != null && !validVariant(shopId, item.productId(), item.variantId())) {
+                    throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_VARIANT",
+                            "The selected variant does not belong to this product");
+                }
+                resolvedItems.add(new ResolvedItem((UUID) product.get("id"), item.variantId(), (String) product.get("name"),
                         item.quantity(), (Long) product.get("selling"), (Long) product.get("cost")));
             }
             subtotal = Math.addExact(subtotal, Math.multiplyExact(
@@ -144,15 +164,16 @@ public class OrderController {
                         ? "CASH_ON_DELIVERY" : request.paymentMethod().trim());
         for (ResolvedItem item : resolvedItems) {
             jdbc.update("""
-                    insert into order_items(order_id, product_id, product_name, quantity,
+                    insert into order_items(order_id, product_id, variant_id, product_name, quantity,
                                             unit_price_paisa, cost_price_paisa)
-                    values (?, ?, ?, ?, ?, ?)
-                    """, orderId, item.productId(), item.productName(), item.quantity(),
+                    values (?, ?, ?, ?, ?, ?, ?)
+                    """, orderId, item.productId(), item.variantId(), item.productName(), item.quantity(),
                     item.unitPricePaisa(), item.costPricePaisa());
         }
         UUID userId = jdbc.queryForObject("select id from users where firebase_uid = ?", UUID.class, jwt.getSubject());
         jdbc.update("insert into order_status_history(order_id, old_status, new_status, changed_by) " +
                 "values (?, null, 'PENDING', ?)", orderId, userId);
+        notifications.warnPlanLimit(shopId);
         return orderDetails(shopId, orderId);
     }
 
@@ -230,22 +251,31 @@ public class OrderController {
                 """, shopId, request.customer().name().trim(), phone, blankToNull(request.customer().address()));
         UUID customerId = jdbc.queryForObject(
                 "select id from customers where shop_id = ? and phone = ?", UUID.class, shopId, phone);
+        ensureNotBlocked(shopId, customerId);
         long subtotal = 0;
         List<ResolvedItem> resolvedItems = new ArrayList<>();
         for (OrderItemRequest item : request.items()) {
             ResolvedItem resolved;
             if (item.productId() == null) {
-                resolved = new ResolvedItem(null, requireText(item.name(), "Unmatched items need a name"),
+                if (item.variantId() != null) {
+                    throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_VARIANT",
+                            "A variant must belong to a selected product");
+                }
+                resolved = new ResolvedItem(null, null, requireText(item.name(), "Unmatched items need a name"),
                         item.quantity(), requireNonNegative(item.unitPricePaisa(), "Unmatched items need a price"),
                         item.costPricePaisa() == null ? 0 : requireNonNegative(item.costPricePaisa(), "Cost must not be negative"));
             } else {
+                if (item.variantId() != null && !validVariant(shopId, item.productId(), item.variantId())) {
+                    throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_VARIANT",
+                            "The selected variant does not belong to this product");
+                }
                 resolved = jdbc.query("""
                                 select id, name, selling_price_paisa, cost_price_paisa
                                 from products where id = ? and shop_id = ? and deleted_at is null
                                 """,
-                        rs -> rs.next() ? new ResolvedItem(rs.getObject("id", UUID.class), rs.getString("name"),
-                                item.quantity(), rs.getLong("selling_price_paisa"), rs.getLong("cost_price_paisa")) : null,
-                        item.productId(), shopId);
+                        rs -> rs.next() ? new ResolvedItem(rs.getObject("id", UUID.class), item.variantId(),
+                                rs.getString("name"), item.quantity(), rs.getLong("selling_price_paisa"),
+                                rs.getLong("cost_price_paisa")) : null, item.productId(), shopId);
                 if (resolved == null) {
                     throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_PRODUCT", "An order product is unavailable");
                 }
@@ -271,10 +301,10 @@ public class OrderController {
         jdbc.update("delete from order_items where order_id = ?", id);
         for (ResolvedItem item : resolvedItems) {
             jdbc.update("""
-                    insert into order_items(order_id, product_id, product_name, quantity,
+                    insert into order_items(order_id, product_id, variant_id, product_name, quantity,
                                             unit_price_paisa, cost_price_paisa)
-                    values (?, ?, ?, ?, ?, ?)
-                    """, id, item.productId(), item.productName(), item.quantity(),
+                    values (?, ?, ?, ?, ?, ?, ?)
+                    """, id, item.productId(), item.variantId(), item.productName(), item.quantity(),
                     item.unitPricePaisa(), item.costPricePaisa());
         }
         return orderDetails(shopId, id);
@@ -311,6 +341,7 @@ public class OrderController {
                 next, id, shopId);
         jdbc.update("insert into order_status_history(order_id, old_status, new_status, changed_by) values (?, ?, ?, ?)",
                 id, current, next, userId);
+        sharedRisk.recordOutcome(shopId, id, next);
         if ("RETURNED".equals(next) && request.returnShippingPaisa() != null) {
             long shipping = requireNonNegative(request.returnShippingPaisa(), "Return shipping must not be negative");
             jdbc.update("update orders set return_shipping_paisa = ? where id = ? and shop_id = ?", shipping, id, shopId);
@@ -326,6 +357,26 @@ public class OrderController {
         order.put("paperSize", "A6");
         order.put("printable", true);
         return order;
+    }
+
+    @PatchMapping("/orders/{id}/courier")
+    @Transactional
+    public Map<String, Object> updateCourier(
+            @AuthenticationPrincipal Jwt jwt, @RequestHeader("X-Shop-Id") UUID shopId,
+            @PathVariable UUID id, @Valid @RequestBody CourierTrackingRequest request) {
+        tenants.requireShop(jwt.getSubject(), shopId);
+        if (jdbc.update("""
+                update orders set courier_name = ?, tracking_number = ?, updated_at = now()
+                where id = ? and shop_id = ?
+                """, blankToNull(request.courierName()), blankToNull(request.trackingNumber()), id, shopId) == 0) {
+            throw new ApiException(HttpStatus.NOT_FOUND, "ORDER_NOT_FOUND", "Order not found");
+        }
+        UUID userId = jdbc.queryForObject("select id from users where firebase_uid = ?", UUID.class, jwt.getSubject());
+        jdbc.update("""
+                insert into audit_logs(shop_id, actor_user_id, action, entity_type, entity_id, details)
+                values (?, ?, 'COURIER_DETAILS_UPDATED', 'ORDER', ?, jsonb_build_object('courier', ?, 'trackingNumber', ?))
+                """, shopId, userId, id, blankToNull(request.courierName()), blankToNull(request.trackingNumber()));
+        return orderDetails(shopId, id);
     }
 
     @PostMapping("/orders/parse-chat")
@@ -395,24 +446,52 @@ public class OrderController {
     public Map<String, Object> plan(
             @AuthenticationPrincipal Jwt jwt, @RequestHeader("X-Shop-Id") UUID shopId) {
         tenants.requireShop(jwt.getSubject(), shopId);
+        BillingPlan subscription = Objects.requireNonNull(jdbc.query("""
+                select p.code, p.name, p.monthly_order_limit
+                from subscriptions s join plans p on p.code = s.plan_code
+                where s.shop_id = ? and s.status in ('ACTIVE', 'PAST_DUE')
+                order by s.created_at desc limit 1
+                """, rs -> rs.next()
+                ? new BillingPlan(rs.getString("code"), rs.getString("name"),
+                        rs.getObject("monthly_order_limit", Integer.class))
+                : new BillingPlan("FREE", "Free", 30), shopId));
         Long used = jdbc.queryForObject(
                 "select count(*) from orders where shop_id = ? and created_at >= " +
                         "(date_trunc('month', now() at time zone 'Asia/Dhaka') at time zone 'Asia/Dhaka')",
                 Long.class, shopId);
         long count = used == null ? 0 : used;
-        return Map.of("plan", "FREE", "monthlyOrderLimit", 30, "ordersUsed", count,
-                "ordersRemaining", Math.max(0, 30 - count), "warningThreshold", 24,
-                "limitReached", count >= 30);
+        Integer limit = subscription.monthlyOrderLimit();
+        long warningThreshold = limit == null ? Long.MAX_VALUE : Math.max(1, (long) Math.floor(limit * 0.8));
+        return Map.of("plan", subscription.code(), "planName", subscription.name(),
+                "monthlyOrderLimit", limit == null ? -1 : limit, "ordersUsed", count,
+                "ordersRemaining", limit == null ? -1 : Math.max(0, limit - count),
+                "warningThreshold", warningThreshold, "limitReached", limit != null && count >= limit);
     }
 
     private void enforceOrderLimit(UUID shopId) {
+        PlanSnapshot plan = Objects.requireNonNull(jdbc.query("""
+                select p.monthly_order_limit, s.status, s.grace_until
+                from subscriptions s join plans p on p.code = s.plan_code
+                where s.shop_id = ? and s.status in ('ACTIVE', 'PAST_DUE')
+                order by s.created_at desc limit 1
+                """, rs -> rs.next() ? new PlanSnapshot(
+                rs.getObject("monthly_order_limit", Integer.class), rs.getString("status"),
+                rs.getTimestamp("grace_until") == null ? null : rs.getTimestamp("grace_until").toInstant())
+                : new PlanSnapshot(30, "ACTIVE", null), shopId));
+        if ("PAST_DUE".equals(plan.status())
+                && (plan.graceUntil() == null || !plan.graceUntil().isAfter(java.time.Instant.now()))) {
+            throw new ApiException(HttpStatus.FORBIDDEN, "SUBSCRIPTION_PAST_DUE",
+                    "The subscription renewal grace period has ended");
+        }
+        Integer monthlyLimit = plan.monthlyOrderLimit();
+        if (monthlyLimit == null) return;
         Long count = jdbc.queryForObject(
                 "select count(*) from orders where shop_id = ? and created_at >= " +
                         "(date_trunc('month', now() at time zone 'Asia/Dhaka') at time zone 'Asia/Dhaka')",
                 Long.class, shopId);
-        if (count != null && count >= 30) {
+        if (count != null && count >= monthlyLimit) {
             throw new ApiException(HttpStatus.FORBIDDEN, "FREE_PLAN_ORDER_LIMIT",
-                    "The free plan includes 30 orders per calendar month");
+                    "The current plan allows " + monthlyLimit + " orders per calendar month");
         }
     }
 
@@ -456,6 +535,45 @@ public class OrderController {
             throw new ApiException(HttpStatus.CONFLICT, "INSUFFICIENT_STOCK",
                     "Insufficient stock for: " + String.join("; ", shortages));
         }
+        List<Map<String, Object>> variants = jdbc.queryForList("""
+                select variant_id, sum(quantity)::integer as quantity from order_items
+                where order_id = ? and variant_id is not null
+                group by variant_id order by variant_id
+                """, orderId);
+        for (Map<String, Object> item : variants) {
+            UUID variantId = (UUID) item.get("variant_id");
+            int quantity = ((Number) item.get("quantity")).intValue();
+            Integer stock = jdbc.query("""
+                    select stock from product_variants where id = ? and shop_id = ? for update
+                    """, rs -> rs.next() ? rs.getInt(1) : null, variantId, shopId);
+            if (stock == null) {
+                throw new ApiException(HttpStatus.CONFLICT, "VARIANT_UNAVAILABLE",
+                        "An order variant is no longer available in this shop");
+            }
+            if (!restore && stock < quantity) {
+                throw new ApiException(HttpStatus.CONFLICT, "INSUFFICIENT_VARIANT_STOCK",
+                        "Insufficient variant stock: " + quantity + " required, " + stock + " available");
+            }
+            jdbc.update("update product_variants set stock = ? where id = ? and shop_id = ?",
+                    restore ? stock + quantity : stock - quantity, variantId, shopId);
+        }
+    }
+
+    private boolean validVariant(UUID shopId, UUID productId, UUID variantId) {
+        Boolean exists = jdbc.queryForObject("""
+                select exists(select 1 from product_variants
+                              where id = ? and product_id = ? and shop_id = ?)
+                """, Boolean.class, variantId, productId, shopId);
+        return Boolean.TRUE.equals(exists);
+    }
+
+    private void ensureNotBlocked(UUID shopId, UUID customerId) {
+        Boolean blocked = jdbc.queryForObject("select blocked from customers where id = ? and shop_id = ?",
+                Boolean.class, customerId, shopId);
+        if (Boolean.TRUE.equals(blocked)) {
+            throw new ApiException(HttpStatus.FORBIDDEN, "CUSTOMER_BLOCKED",
+                    "Orders are disabled for this customer in this shop");
+        }
     }
 
     private Map<String, Object> orderDetails(UUID shopId, UUID orderId) {
@@ -473,7 +591,7 @@ public class OrderController {
         }
         Map<String, Object> order = new HashMap<>(orders.getFirst());
         order.put("items", jdbc.queryForList("""
-                select product_id, product_name, quantity, unit_price_paisa, cost_price_paisa
+                select product_id, variant_id, product_name, quantity, unit_price_paisa, cost_price_paisa
                 from order_items where order_id = ? order by id
                 """, orderId));
         order.put("history", jdbc.queryForList("""
@@ -621,12 +739,19 @@ public class OrderController {
             UUID productId, @Size(max = 200) String name,
             @NotNull @Min(1) @Max(MAX_ITEM_QUANTITY) Integer quantity,
             @Min(0) @Max(MAX_ITEM_PRICE_PAISA) Long unitPricePaisa,
-            @Min(0) @Max(MAX_ITEM_PRICE_PAISA) Long costPricePaisa) {}
+            @Min(0) @Max(MAX_ITEM_PRICE_PAISA) Long costPricePaisa,
+            UUID variantId) {}
 
     public record StatusRequest(@NotBlank String status, @Min(0) Long returnShippingPaisa) {}
+    public record CourierTrackingRequest(@Size(max = 120) String courierName,
+                                         @Size(max = 120) String trackingNumber) {}
 
     public record ParseChatRequest(@NotBlank String text) {}
 
-    private record ResolvedItem(UUID productId, String productName, int quantity,
+    private record BillingPlan(String code, String name, Integer monthlyOrderLimit) {}
+
+    private record PlanSnapshot(Integer monthlyOrderLimit, String status, java.time.Instant graceUntil) {}
+
+    private record ResolvedItem(UUID productId, UUID variantId, String productName, int quantity,
                                 long unitPricePaisa, long costPricePaisa) {}
 }

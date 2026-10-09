@@ -1,16 +1,23 @@
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   createUserWithEmailAndPassword,
   onAuthStateChanged,
+  sendEmailVerification,
+  sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signOut,
   type User,
 } from "firebase/auth";
-import { api, getActiveShop, setActiveShop, type Customer, type Order, type Product, type Shop } from "./lib/api";
+import {
+  api, clearLocalAuthToken, getActiveShop, getLocalAuthToken, localMode, setActiveShop,
+  setLocalAuthToken, type Customer, type Order, type Product, type Shop,
+} from "./lib/api";
+import { formatPaisa, paisaToTakaInput, takaInputToPaisa } from "./lib/money";
 import { auth, firebaseConfigured } from "./lib/firebase";
+import { Operations } from "./Operations";
 
-type Page = "dashboard" | "orders" | "products" | "customers";
-type Plan = { plan: string; monthlyOrderLimit: number; ordersUsed: number; ordersRemaining: number; warningThreshold: number };
+type Page = "dashboard" | "orders" | "products" | "customers" | "operations";
+type Plan = { plan: string; planName: string; monthlyOrderLimit: number; ordersUsed: number; ordersRemaining: number; warningThreshold: number };
 type Summary = {
   today: { orders: number; revenue_paisa: number; profit_paisa: number };
   month: { orders: number; revenue_paisa: number; profit_paisa: number };
@@ -21,14 +28,16 @@ type ParsedChat = {
   items: { name: string; quantity: number; unitPricePaisa: number; productId: string | null; matched: boolean }[];
   deliveryChargePaisa: number; deliveryCostPaisa?: number; discountPaisa: number; requiresReview: boolean;
 };
+type Variant = { id: string; product_id: string; size: string | null; color: string | null; sku: string | null; stock: number };
 
 const labels = {
   en: {
     dashboard: "Dashboard", orders: "Orders", products: "Products", customers: "Customers",
+    operations: "Reports & settings",
     newOrder: "New order", logout: "Sign out", login: "Sign in", signup: "Create account",
     shopName: "Shop name", createShop: "Create shop", name: "Name", phone: "Phone",
-    address: "Address", save: "Save", cancel: "Cancel", stock: "Stock", price: "Selling price (paisa)",
-    cost: "Cost price (paisa)", sku: "SKU", lowStock: "Low-stock threshold", addProduct: "Add product",
+    address: "Address", save: "Save", cancel: "Cancel", stock: "Stock", price: "Selling price (৳)",
+    cost: "Cost price (৳)", sku: "SKU", lowStock: "Low-stock threshold", addProduct: "Add product",
     addCustomer: "Add customer", search: "Search", status: "Status", parseChat: "Parse chat",
     chatHint: "Paste customer chat here; review all fields before saving.", totalOrders: "Orders this month",
     revenue: "Revenue", profit: "Profit", today: "Today", thisMonth: "This month", print: "Print A6 slip",
@@ -38,10 +47,11 @@ const labels = {
   },
   bn: {
     dashboard: "ড্যাশবোর্ড", orders: "অর্ডার", products: "পণ্য", customers: "ক্রেতা",
+    operations: "রিপোর্ট ও সেটিংস",
     newOrder: "নতুন অর্ডার", logout: "সাইন আউট", login: "লগ ইন", signup: "অ্যাকাউন্ট তৈরি",
     shopName: "দোকানের নাম", createShop: "দোকান তৈরি", name: "নাম", phone: "ফোন",
-    address: "ঠিকানা", save: "সংরক্ষণ", cancel: "বাতিল", stock: "স্টক", price: "বিক্রয় মূল্য (পয়সা)",
-    cost: "ক্রয় মূল্য (পয়সা)", sku: "SKU", lowStock: "কম স্টকের সীমা", addProduct: "পণ্য যোগ করুন",
+    address: "ঠিকানা", save: "সংরক্ষণ", cancel: "বাতিল", stock: "স্টক", price: "বিক্রয় মূল্য (৳)",
+    cost: "ক্রয় মূল্য (৳)", sku: "SKU", lowStock: "কম স্টকের সীমা", addProduct: "পণ্য যোগ করুন",
     addCustomer: "ক্রেতা যোগ করুন", search: "খুঁজুন", status: "অবস্থা", parseChat: "চ্যাট বিশ্লেষণ",
     chatHint: "ক্রেতার মেসেজ দিন; সংরক্ষণের আগে সব তথ্য যাচাই করুন।", totalOrders: "এই মাসের অর্ডার",
     revenue: "বিক্রয়", profit: "লাভ", today: "আজ", thisMonth: "এই মাস", print: "A6 স্লিপ প্রিন্ট",
@@ -51,18 +61,16 @@ const labels = {
   },
 };
 
-function money(paisa: number) {
-  return new Intl.NumberFormat("en-BD", { maximumFractionDigits: 0 }).format(paisa);
-}
-
 function ErrorMessage({ message }: { message: string }) {
   return message ? <p className="error" role="alert">{message}</p> : null;
 }
 
 export default function App() {
   const [user, setUser] = useState<User | null>(null);
+  const [localAuthenticated, setLocalAuthenticated] = useState(() => Boolean(getLocalAuthToken()));
   const [loading, setLoading] = useState(true);
   const [shopsLoaded, setShopsLoaded] = useState(false);
+  const [shopLoadFailed, setShopLoadFailed] = useState(false);
   const [lang, setLang] = useState<"en" | "bn">("en");
   const [error, setError] = useState("");
   const [shops, setShops] = useState<Shop[]>([]);
@@ -71,6 +79,35 @@ export default function App() {
   const t = labels[lang];
 
   useEffect(() => {
+    if (localMode) {
+      setLoading(false);
+      if (!getLocalAuthToken()) {
+        setShopsLoaded(true);
+        return;
+      }
+      setShopLoadFailed(false);
+      api<Shop[]>(null, "/shops").then((available) => {
+        setShops(available);
+        const stored = getActiveShop();
+        const chosen = available.some((shop) => shop.id === stored) ? stored : (available[0]?.id || "");
+        setShopId(chosen);
+        setActiveShop(chosen);
+        setShopLoadFailed(false);
+        setShopsLoaded(true);
+      }).catch((cause: unknown) => {
+        const status = cause instanceof Error && "status" in cause && typeof cause.status === "number"
+          ? cause.status : undefined;
+        if (status === 401) {
+          clearLocalAuthToken();
+          setLocalAuthenticated(false);
+        } else {
+          setError(cause instanceof Error ? cause.message : "Could not load your local shops");
+          setShopLoadFailed(true);
+        }
+        setShopsLoaded(true);
+      });
+      return;
+    }
     if (!auth) { setLoading(false); return; }
     return onAuthStateChanged(auth, async (currentUser) => {
       setUser(currentUser);
@@ -78,16 +115,29 @@ export default function App() {
       setError("");
       if (currentUser) {
         setShopsLoaded(false);
+        setShopLoadFailed(false);
         try {
           await api(currentUser, "/auth/session", { method: "POST" });
+          const inviteToken = new URLSearchParams(window.location.search).get("invite");
+          if (inviteToken) {
+            try {
+              await api(currentUser, `/team/invites/accept?token=${encodeURIComponent(inviteToken)}`, { method: "POST" });
+            } catch (cause) {
+              setError(cause instanceof Error ? cause.message : "Could not accept team invitation");
+            } finally {
+              window.history.replaceState({}, "", window.location.pathname);
+            }
+          }
           const available = await api<Shop[]>(currentUser, "/shops");
           setShops(available);
           const stored = getActiveShop();
           const chosen = available.some((shop) => shop.id === stored) ? stored : (available[0]?.id || "");
           setShopId(chosen);
           setActiveShop(chosen);
+          setShopLoadFailed(false);
         } catch (cause) {
           setError(cause instanceof Error ? cause.message : "Could not load your shops");
+          setShopLoadFailed(true);
         } finally {
           setShopsLoaded(true);
         }
@@ -95,17 +145,48 @@ export default function App() {
         setShops([]);
         setShopId("");
         setActiveShop("");
+        setShopLoadFailed(false);
         setShopsLoaded(true);
       }
     });
   }, []);
 
   if (loading) return <main className="center"><p>Loading OrderBhai…</p></main>;
-  if (!firebaseConfigured || !auth) return <main className="center"><section className="card setup"><Brand /><h1>OrderBhai</h1><p>{t.setup}</p><code>VITE_FIREBASE_API_KEY · VITE_FIREBASE_AUTH_DOMAIN · VITE_FIREBASE_PROJECT_ID · VITE_FIREBASE_APP_ID · VITE_API_BASE_URL</code></section></main>;
-  if (!user) return <Login onSignedIn={(signedIn) => { setShopsLoaded(false); setUser(signedIn); }} lang={lang} setLang={setLang} />;
+  if (!localMode && (!firebaseConfigured || !auth)) return <main className="center"><section className="card setup"><Brand /><h1>OrderBhai</h1><p>{t.setup}</p><code>VITE_FIREBASE_API_KEY · VITE_FIREBASE_AUTH_DOMAIN · VITE_FIREBASE_PROJECT_ID · VITE_FIREBASE_APP_ID · VITE_API_BASE_URL</code></section></main>;
+  if (localMode && !localAuthenticated) return <Login onSignedIn={() => {
+    setLocalAuthenticated(true);
+    setShopsLoaded(false);
+    setShopLoadFailed(false);
+    api<Shop[]>(null, "/shops").then((available) => {
+      setShops(available);
+      const stored = getActiveShop();
+      const chosen = available.some((shop) => shop.id === stored) ? stored : (available[0]?.id || "");
+      setShopId(chosen);
+      setActiveShop(chosen);
+      setShopLoadFailed(false);
+      setShopsLoaded(true);
+    }).catch((cause: unknown) => {
+      setError(cause instanceof Error ? cause.message : "Could not load your local shops");
+      setShopLoadFailed(true);
+      setShopsLoaded(true);
+    });
+  }} lang={lang} setLang={setLang} />;
+  if (!user && !localMode) return <Login onSignedIn={(signedIn) => { setShopsLoaded(false); setUser(signedIn); }} lang={lang} setLang={setLang} />;
   if (!shopsLoaded) return <main className="center"><p>Loading your workspace…</p></main>;
 
   const selectShop = (id: string) => { setShopId(id); setActiveShop(id); };
+  const logOut = () => {
+    if (localMode) {
+      clearLocalAuthToken();
+      setLocalAuthenticated(false);
+      setShops([]);
+      setShopId("");
+      setActiveShop("");
+      setShopsLoaded(true);
+    } else if (auth) {
+      void signOut(auth);
+    }
+  };
   return (
     <div className="app-shell">
       <aside className="sidebar">
@@ -118,12 +199,12 @@ export default function App() {
           </select>
         </div>
         <nav aria-label="Main navigation">
-          {(["dashboard", "orders", "products", "customers"] as Page[]).map((item) =>
+          {(["dashboard", "orders", "products", "customers", "operations"] as Page[]).map((item) =>
             <button className={page === item ? "nav-item active" : "nav-item"} key={item} onClick={() => setPage(item)}>{t[item]}</button>)}
         </nav>
         <div className="sidebar-bottom">
           <button className="nav-item" onClick={() => setLang(lang === "en" ? "bn" : "en")}>{lang === "en" ? "বাংলা" : "English"}</button>
-          <button className="nav-item" onClick={() => { if (auth) void signOut(auth); }}>{t.logout}</button>
+          <button className="nav-item" onClick={logOut}>{t.logout}</button>
         </div>
       </aside>
       <main className="content">
@@ -131,13 +212,17 @@ export default function App() {
           {shops.length > 0 && <select aria-label={t.choose} value={shopId} onChange={(event) => selectShop(event.target.value)}>
             {shops.map((shop) => <option key={shop.id} value={shop.id}>{shop.name}</option>)}
           </select>}
-          <button className="quiet" onClick={() => setLang(lang === "en" ? "bn" : "en")}>{lang === "en" ? "বাংলা" : "English"}</button></header>
+          <button className="quiet" onClick={() => setLang(lang === "en" ? "bn" : "en")}>{lang === "en" ? "বাংলা" : "English"}</button>
+          <button className="quiet" onClick={logOut}>{t.logout}</button></header>
         <ErrorMessage message={error} />
-        {!shops.length || !shopId
+        {shopLoadFailed
+          ? <section className="page narrow"><h1>Could not load your shops</h1><p>Check your connection and try again.</p><button className="primary" onClick={() => window.location.reload()}>Retry</button></section>
+          : !shops.length || !shopId
           ? <Onboarding user={user} onCreated={(shop) => { setShops([shop]); selectShop(shop.id); }} t={t} />
           : page === "dashboard" ? <Dashboard key={shopId} user={user} t={t} onNewOrder={() => setPage("orders")} />
           : page === "products" ? <Products key={shopId} user={user} t={t} />
           : page === "customers" ? <Customers key={shopId} user={user} t={t} />
+          : page === "operations" ? <Operations key={shopId} user={user} />
           : <Orders key={shopId} user={user} products={[]} t={t} />}
       </main>
     </div>
@@ -154,35 +239,81 @@ function Login({ onSignedIn, lang, setLang }: {
   const [signup, setSignup] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const emailInput = useRef<HTMLInputElement>(null);
   const t = labels[lang];
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setBusy(true); setError("");
+    setBusy(true); setError(""); setNotice("");
     const data = new FormData(event.currentTarget);
     try {
       const email = String(data.get("email"));
       const password = String(data.get("password"));
+      if (localMode) {
+        const result = await api<{ token: string }>(null, signup ? "/auth/local/register" : "/auth/local/login", {
+          method: "POST",
+          body: JSON.stringify({
+            email,
+            password,
+            ...(signup ? { name: String(data.get("name")) } : {}),
+          }),
+        });
+        setLocalAuthToken(result.token);
+        onSignedIn(null);
+        return;
+      }
       const result = signup
         ? await createUserWithEmailAndPassword(auth!, email, password)
         : await signInWithEmailAndPassword(auth!, email, password);
+      if (signup) {
+        await sendEmailVerification(result.user);
+        await signOut(auth!);
+        setNotice("Verification email sent. Verify your address, then sign in.");
+        return;
+      }
+      if (!result.user.emailVerified) {
+        await sendEmailVerification(result.user);
+        await signOut(auth!);
+        setNotice("Verify your email before signing in. A new verification email was sent.");
+        return;
+      }
       onSignedIn(result.user);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Authentication failed");
+      const status = cause instanceof Error && "status" in cause && typeof cause.status === "number"
+        ? cause.status : undefined;
+      setError(localMode && status === 404
+        ? "Local sign-in is unavailable. Restart the API with the local profile, then try again."
+        : cause instanceof Error ? cause.message : "Authentication failed");
     } finally { setBusy(false); }
   }
+  async function resetPassword() {
+    setError(""); setNotice("");
+    const email = emailInput.current?.value.trim() || "";
+    if (!email) { setError("Enter your email address first."); return; }
+    try {
+      await sendPasswordResetEmail(auth!, email);
+      setNotice("Password reset email sent. Check your inbox.");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not send password reset email");
+    }
+  }
   return <main className="center"><section className="card login-card"><Brand /><h1>{signup ? t.signup : t.login}</h1>
+    {localMode && <p className="muted">Your account is stored in your local PostgreSQL database.</p>}
     <form onSubmit={submit} className="form-stack">
-      <label>Email<input name="email" type="email" autoComplete="email" required /></label>
-      <label>Password<input name="password" type="password" autoComplete={signup ? "new-password" : "current-password"} minLength={6} required /></label>
+      {localMode && signup && <label>{t.name}<input name="name" autoComplete="name" required /></label>}
+      <label>Email<input ref={emailInput} name="email" type="email" autoComplete="email" required /></label>
+      <label>Password<input name="password" type="password" autoComplete={signup ? "new-password" : "current-password"} minLength={localMode ? 8 : 6} required /></label>
       <ErrorMessage message={error} />
+      {notice && <p className="success" role="status">{notice}</p>}
       <button className="primary" disabled={busy}>{busy ? t.saving : signup ? t.signup : t.login}</button>
     </form>
+    {!localMode && !signup && <button className="text-button" onClick={() => void resetPassword()}>Forgot password?</button>}
     <button className="text-button" onClick={() => setSignup(!signup)}>{signup ? "Already have an account? Sign in" : "New here? Create an account"}</button>
     <button className="text-button" onClick={() => setLang(lang === "en" ? "bn" : "en")}>{lang === "en" ? "বাংলা" : "English"}</button>
   </section></main>;
 }
 
-function Onboarding({ user, onCreated, t }: { user: User; onCreated: (shop: Shop) => void; t: typeof labels.en }) {
+function Onboarding({ user, onCreated, t }: { user: User | null; onCreated: (shop: Shop) => void; t: typeof labels.en }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -198,7 +329,7 @@ function Onboarding({ user, onCreated, t }: { user: User; onCreated: (shop: Shop
   </section>;
 }
 
-function Dashboard({ user, t, onNewOrder }: { user: User; t: typeof labels.en; onNewOrder: () => void }) {
+function Dashboard({ user, t, onNewOrder }: { user: User | null; t: typeof labels.en; onNewOrder: () => void }) {
   const [summary, setSummary] = useState<Summary | null>(null);
   const [plan, setPlan] = useState<Plan | null>(null);
   const [error, setError] = useState("");
@@ -210,11 +341,11 @@ function Dashboard({ user, t, onNewOrder }: { user: User; t: typeof labels.en; o
   return <section className="page">
     <div className="page-heading"><div><p className="eyebrow">{t.dashboard}</p><h1>{t.dashboard}</h1></div><button className="primary" onClick={onNewOrder}>＋ {t.newOrder}</button></div>
     <ErrorMessage message={error} />
-    {plan && <div className="usage card"><div><strong>{t.totalOrders}</strong><span>{plan.ordersUsed} / {plan.monthlyOrderLimit}</span></div>
-      <div className="progress"><i style={{ width: `${Math.min(100, plan.ordersUsed / plan.monthlyOrderLimit * 100)}%` }} /></div>
+    {plan && <div className="usage card"><div><strong>{t.totalOrders}</strong><span>{plan.ordersUsed} / {plan.monthlyOrderLimit < 0 ? "∞" : plan.monthlyOrderLimit}</span></div>
+      {plan.monthlyOrderLimit >= 0 && <div className="progress"><i style={{ width: `${Math.min(100, plan.ordersUsed / Math.max(1, plan.monthlyOrderLimit) * 100)}%` }} /></div>}
       <small className={plan.ordersUsed >= plan.warningThreshold ? "usage-warning" : ""}>
-        {plan.ordersRemaining} orders remaining on {plan.plan}
-        {plan.ordersUsed >= plan.warningThreshold && plan.ordersRemaining > 0 ? " · Approaching monthly limit" : ""}
+        {plan.monthlyOrderLimit < 0 ? `Unlimited orders on ${plan.planName}` : `${plan.ordersRemaining} orders remaining on ${plan.planName}`}
+        {plan.monthlyOrderLimit >= 0 && plan.ordersUsed >= plan.warningThreshold && plan.ordersRemaining > 0 ? " · Approaching monthly limit" : ""}
       </small></div>}
     <h2>{t.today}</h2><MetricCards data={summary?.today} t={t} />
     <h2>{t.thisMonth}</h2><MetricCards data={summary?.month} t={t} />
@@ -226,12 +357,12 @@ function Dashboard({ user, t, onNewOrder }: { user: User; t: typeof labels.en; o
 function MetricCards({ data, t }: { data?: Summary["today"]; t: typeof labels.en }) {
   return <div className="metrics">
     <article className="card metric"><span>{t.orders}</span><strong>{data?.orders ?? "—"}</strong></article>
-    <article className="card metric"><span>{t.revenue}</span><strong>{data ? money(data.revenue_paisa) : "—"} <small>৳</small></strong></article>
-    <article className="card metric"><span>{t.profit}</span><strong>{data ? money(data.profit_paisa) : "—"} <small>৳</small></strong></article>
+    <article className="card metric"><span>{t.revenue}</span><strong>{data ? formatPaisa(data.revenue_paisa) : "—"} <small>৳</small></strong></article>
+    <article className="card metric"><span>{t.profit}</span><strong>{data ? formatPaisa(data.profit_paisa) : "—"} <small>৳</small></strong></article>
   </div>;
 }
 
-function Products({ user, t }: { user: User; t: typeof labels.en }) {
+function Products({ user, t }: { user: User | null; t: typeof labels.en }) {
   const [products, setProducts] = useState<Product[]>([]);
   const [editing, setEditing] = useState<Product | null>(null);
   const [error, setError] = useState("");
@@ -243,7 +374,7 @@ function Products({ user, t }: { user: User; t: typeof labels.en }) {
     event.preventDefault(); setBusy(true); setError("");
     const form = event.currentTarget;
     const data = new FormData(form);
-    const number = (key: string) => Number(data.get(key));
+    const number = (key: string) => takaInputToPaisa(data.get(key));
     try {
       let photoUrl: string | null = String(data.get("photoUrl") || "") || null;
       const photo = data.get("photo");
@@ -283,8 +414,8 @@ function Products({ user, t }: { user: User; t: typeof labels.en }) {
     <form className="card product-form" onSubmit={submit}><h2>{editing ? "Edit product" : t.addProduct}</h2>
       <label>{t.name}<input key={`name-${editing?.id || "new"}`} name="name" defaultValue={editing?.name || ""} required /></label>
       <label>{t.sku}<input key={`sku-${editing?.id || "new"}`} name="sku" defaultValue={editing?.sku || ""} /></label>
-      <label>{t.price}<input key={`price-${editing?.id || "new"}`} name="price" type="number" min="0" defaultValue={editing?.selling_price_paisa ?? ""} required /></label>
-      <label>{t.cost}<input key={`cost-${editing?.id || "new"}`} name="cost" type="number" min="0" defaultValue={editing?.cost_price_paisa ?? ""} required /></label>
+      <label>{t.price}<input key={`price-${editing?.id || "new"}`} name="price" type="number" min="0" step="0.01" defaultValue={editing ? paisaToTakaInput(editing.selling_price_paisa) : ""} required /></label>
+      <label>{t.cost}<input key={`cost-${editing?.id || "new"}`} name="cost" type="number" min="0" step="0.01" defaultValue={editing ? paisaToTakaInput(editing.cost_price_paisa) : ""} required /></label>
       <label>{t.stock}<input key={`stock-${editing?.id || "new"}`} name="stock" type="number" min="0" defaultValue={editing?.stock ?? ""} required /></label>
       <label>{t.lowStock}<input key={`threshold-${editing?.id || "new"}`} name="threshold" type="number" min="0" defaultValue={editing?.low_stock_threshold ?? 0} required /></label>
       <label className="full-field">Product photo<input name="photo" type="file" accept="image/jpeg,image/png,image/webp" /></label>
@@ -296,7 +427,7 @@ function Products({ user, t }: { user: User; t: typeof labels.en }) {
     </form>
     <div className="card table-card"><div className="table-scroll"><table><thead><tr><th>{t.name}</th><th>{t.sku}</th><th>{t.price}</th><th>{t.stock}</th><th>Actions</th></tr></thead>
       <tbody>{products.map((product) => <tr key={product.id}><td>{product.name}</td><td>{product.sku || "—"}</td>
-        <td>{money(product.selling_price_paisa)} ৳</td><td>{product.stock}{product.stock <= product.low_stock_threshold && <span className="low-stock">Low</span>}</td>
+        <td>{formatPaisa(product.selling_price_paisa)} ৳</td><td>{product.stock}{product.stock <= product.low_stock_threshold && <span className="low-stock">Low</span>}</td>
         <td><button className="small-button" onClick={() => setEditing(product)}>Edit</button>
           <button className="small-button" onClick={() => {
             if (!window.confirm(`Delete ${product.name}?`)) return;
@@ -307,13 +438,22 @@ function Products({ user, t }: { user: User; t: typeof labels.en }) {
   </section>;
 }
 
-function Customers({ user, t }: { user: User; t: typeof labels.en }) {
+function Customers({ user, t }: { user: User | null; t: typeof labels.en }) {
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [search, setSearch] = useState("");
+  const [selectedCustomerId, setSelectedCustomerId] = useState("");
+  const [customerNotes, setCustomerNotes] = useState("");
+  const [customerBlocked, setCustomerBlocked] = useState(false);
   const [error, setError] = useState("");
   const refresh = () => api<Customer[]>(user, `/customers${search ? `?search=${encodeURIComponent(search)}` : ""}`)
     .then(setCustomers).catch((cause: unknown) => setError(cause instanceof Error ? cause.message : "Could not load customers"));
   useEffect(() => { void refresh(); }, [user, search]);
+  useEffect(() => {
+    if (!selectedCustomerId) return;
+    api<{ notes: string; blocked: boolean }>(user, `/customers/${selectedCustomerId}/notes`)
+      .then((record) => { setCustomerNotes(record.notes); setCustomerBlocked(record.blocked); })
+      .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : "Could not load customer details"));
+  }, [user, selectedCustomerId]);
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); setError("");
     const form = event.currentTarget;
@@ -325,6 +465,22 @@ function Customers({ user, t }: { user: User; t: typeof labels.en }) {
       form.reset(); await refresh();
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not save customer"); }
   }
+  async function saveCustomerNotes(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    try {
+      await api(user, `/customers/${selectedCustomerId}/notes`, {
+        method: "PUT", body: JSON.stringify({ notes: customerNotes }),
+      });
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not save customer notes"); }
+  }
+  async function updateBlock(blocked: boolean) {
+    try {
+      await api(user, `/customers/${selectedCustomerId}/block`, {
+        method: "PATCH", body: JSON.stringify({ blocked }),
+      });
+      setCustomerBlocked(blocked);
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not update customer block status"); }
+  }
   return <section className="page"><div className="page-heading"><div><p className="eyebrow">{t.customers}</p><h1>{t.customers}</h1></div></div>
     <ErrorMessage message={error} />
     <form className="card form-row" onSubmit={submit}><label>{t.name}<input name="name" required /></label>
@@ -332,15 +488,31 @@ function Customers({ user, t }: { user: User; t: typeof labels.en }) {
       <label>{t.address}<input name="address" /></label><button className="primary">{t.addCustomer}</button>
     </form>
     <label className="search-field">{t.search}<input value={search} onChange={(event) => setSearch(event.target.value)} /></label>
+    <section className="card form-stack">
+      <h2>Customer notes and blocklist</h2>
+      <label>Customer<select value={selectedCustomerId} onChange={(event) => setSelectedCustomerId(event.target.value)}>
+        <option value="">Select a customer</option>{customers.map((customer) =>
+          <option key={customer.id} value={customer.id}>{customer.name} · {customer.phone}</option>)}
+      </select></label>
+      {selectedCustomerId && <>
+        <form onSubmit={(event) => void saveCustomerNotes(event)} className="form-stack">
+          <label>Private shop notes<textarea value={customerNotes} onChange={(event) => setCustomerNotes(event.target.value)} maxLength={10000} rows={3} /></label>
+          <button className="secondary">{t.save}</button>
+        </form>
+        <label className="toggle"><input type="checkbox" checked={customerBlocked} onChange={(event) => void updateBlock(event.target.checked)} /> Block new orders from this customer</label>
+      </>}
+    </section>
     <div className="card table-card"><div className="table-scroll"><table><thead><tr><th>{t.name}</th><th>{t.phone}</th><th>{t.address}</th></tr></thead>
       <tbody>{customers.map((customer) => <tr key={customer.id}><td>{customer.name}</td><td>{customer.phone}</td><td>{customer.address || "—"}</td></tr>)}
       {!customers.length && <tr><td colSpan={3} className="empty">No customers found</td></tr>}</tbody></table></div></div>
   </section>;
 }
 
-function Orders({ user, products: _products, t }: { user: User; products: Product[]; t: typeof labels.en }) {
+function Orders({ user, products: _products, t }: { user: User | null; products: Product[]; t: typeof labels.en }) {
   const [orders, setOrders] = useState<Order[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
+  const [variants, setVariants] = useState<Variant[]>([]);
+  const [variantSelections, setVariantSelections] = useState<Record<string, string>>({});
   const [search, setSearch] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -365,11 +537,16 @@ function Orders({ user, products: _products, t }: { user: User; products: Produc
       setError(cause instanceof Error ? cause.message : "Could not load orders"));
   useEffect(() => {
     void refresh();
+  }, [user, search, orderStatus, fromDate, toDate, orderPage]);
+  useEffect(() => {
     api<Product[]>(user, "/products").then(setProducts).catch((cause: unknown) =>
       setError(cause instanceof Error ? cause.message : "Could not load products"));
-  }, [user, search, orderStatus, fromDate, toDate, orderPage]);
+    api<Variant[]>(user, "/products/variants").then(setVariants).catch((cause: unknown) =>
+      setError(cause instanceof Error ? cause.message : "Could not load product variants"));
+  }, [user]);
   const lines = useMemo(() => parsed?.items.map((item) => ({
     productId: item.productId,
+    variantId: null as string | null,
     name: item.name,
     quantity: item.quantity,
     unitPricePaisa: item.unitPricePaisa,
@@ -382,9 +559,12 @@ function Orders({ user, products: _products, t }: { user: User; products: Produc
   }
   async function parse(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); setError("");
-    try { setParsed(await api<ParsedChat>(user, "/orders/parse-chat", {
-      method: "POST", body: JSON.stringify({ text: chat }),
-    })); }
+    try {
+      setVariantSelections({});
+      setParsed(await api<ParsedChat>(user, "/orders/parse-chat", {
+        method: "POST", body: JSON.stringify({ text: chat }),
+      }));
+    }
     catch (cause) { setError(cause instanceof Error ? cause.message : "Parsing unavailable. Enter the order manually."); }
   }
   async function createOrder(event: FormEvent<HTMLFormElement>) {
@@ -394,10 +574,13 @@ function Orders({ user, products: _products, t }: { user: User; products: Produc
     const parsedItems = lines.length ? lines : [];
     const manualName = String(data.get("manualName") || "");
     const manualQuantity = Number(data.get("manualQuantity") || 0);
-    const manualPrice = Number(data.get("manualPrice") || 0);
+    const manualPrice = takaInputToPaisa(data.get("manualPrice"));
     const items = [...parsedItems];
+    for (const item of items) {
+      if (item.productId) item.variantId = variantSelections[item.productId] || null;
+    }
     if (manualName && manualQuantity > 0) items.push({
-      productId: null, name: manualName, quantity: manualQuantity,
+      productId: null, variantId: null, name: manualName, quantity: manualQuantity,
       unitPricePaisa: manualPrice, costPricePaisa: 0,
     });
     if (!items.length) { setError("Add an item or parse the customer chat first."); setBusy(false); return; }
@@ -406,12 +589,12 @@ function Orders({ user, products: _products, t }: { user: User; products: Produc
         method: editingOrder ? "PUT" : "POST", body: JSON.stringify({
         customer: { name: data.get("customerName"), phone: data.get("customerPhone"), address: data.get("customerAddress") },
         items,
-        deliveryChargePaisa: Number(data.get("delivery") || 0),
-        deliveryCostPaisa: Number(data.get("deliveryCost") || 0),
-        discountPaisa: Number(data.get("discount") || 0),
+        deliveryChargePaisa: takaInputToPaisa(data.get("delivery")),
+        deliveryCostPaisa: takaInputToPaisa(data.get("deliveryCost")),
+        discountPaisa: takaInputToPaisa(data.get("discount")),
         paymentMethod: "CASH_ON_DELIVERY",
       }) });
-      form.reset(); setParsed(null); setEditingOrder(null); setChat(""); setRisk(null); await refresh();
+      form.reset(); setParsed(null); setEditingOrder(null); setChat(""); setRisk(null); setVariantSelections({}); await refresh();
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not create order"); }
     finally { setBusy(false); }
   }
@@ -437,6 +620,9 @@ function Orders({ user, products: _products, t }: { user: User; products: Produc
           productId: item.product_id ? String(item.product_id) : null,
           matched: Boolean(item.product_id),
         }));
+        setVariantSelections(Object.fromEntries((detail.items as Record<string, unknown>[])
+          .filter((item) => item.product_id && item.variant_id)
+          .map((item) => [String(item.product_id), String(item.variant_id)])));
         setEditingOrder(detail);
         setParsed({
           customer, items,
@@ -447,6 +633,17 @@ function Orders({ user, products: _products, t }: { user: User; products: Produc
       }
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not load order detail"); }
   }
+  async function saveCourier(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!selectedOrder) return;
+    const data = new FormData(event.currentTarget);
+    try {
+      setSelectedOrder(await api<Record<string, unknown>>(user, `/orders/${String(selectedOrder.id)}/courier`, {
+        method: "PATCH",
+        body: JSON.stringify({ courierName: data.get("courierName"), trackingNumber: data.get("trackingNumber") }),
+      }));
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not save tracking information"); }
+  }
   async function printSlip(order: Order) {
     setError("");
     try {
@@ -456,8 +653,8 @@ function Orders({ user, products: _products, t }: { user: User; products: Produc
       const escape = (value: unknown) => String(value ?? "").replace(/[&<>"']/g, (character) =>
         ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" })[character] || character);
       const itemRows = ((slip.items || []) as Record<string, unknown>[]).map((item) =>
-        `<li>${escape(item.product_name)} × ${escape(item.quantity)} — ${money(Number(item.unit_price_paisa) * Number(item.quantity))} paisa</li>`).join("");
-      popup.document.write(`<html><head><title>Courier slip</title><style>@page{size:A6;margin:10mm}body{font:14px Arial;padding:8px}h1{font-size:20px}hr{border:0;border-top:1px solid #aaa}</style></head><body><h1>OrderBhai courier slip</h1><p>Order: ${escape(slip.id)}</p><p>Customer: ${escape(slip.customer_name)}</p><p>Phone: ${escape(slip.customer_phone)}</p><p>Address: ${escape(slip.customer_address || "—")}</p><ul>${itemRows}</ul><hr/><p>Total: ${money(Number(slip.subtotal_paisa) - Number(slip.discount_paisa) + Number(slip.delivery_charge_paisa))} paisa</p></body></html>`);
+        `<li>${escape(item.product_name)} × ${escape(item.quantity)} — ${formatPaisa(Number(item.unit_price_paisa) * Number(item.quantity))} ৳</li>`).join("");
+      popup.document.write(`<html><head><title>Courier slip</title><style>@page{size:A6;margin:10mm}body{font:14px Arial;padding:8px}h1{font-size:20px}hr{border:0;border-top:1px solid #aaa}</style></head><body><h1>OrderBhai courier slip</h1><p>Order: ${escape(slip.id)}</p><p>Customer: ${escape(slip.customer_name)}</p><p>Phone: ${escape(slip.customer_phone)}</p><p>Address: ${escape(slip.customer_address || "—")}</p><ul>${itemRows}</ul><hr/><p>Total: ${formatPaisa(Number(slip.subtotal_paisa) - Number(slip.discount_paisa) + Number(slip.delivery_charge_paisa))} ৳</p></body></html>`);
       popup.document.close(); popup.focus(); popup.print();
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not load courier slip"); }
   }
@@ -477,23 +674,35 @@ function Orders({ user, products: _products, t }: { user: User; products: Produc
         <label className="full-field">{t.address}<input name="customerAddress" defaultValue={parsed.customer.address || ""} /></label>
         <label>{t.name} / item<input name="manualName" placeholder="Unmatched item or add another" /></label>
         <label>Quantity<input name="manualQuantity" type="number" min="1" /></label>
-        <label>Price (paisa)<input name="manualPrice" type="number" min="0" /></label>
-        <label>Delivery (paisa)<input name="delivery" type="number" min="0" defaultValue={parsed.deliveryChargePaisa} /></label>
-        <label>Seller delivery cost (paisa)<input name="deliveryCost" type="number" min="0" defaultValue={parsed.deliveryCostPaisa || 0} /></label>
-        <label>Discount (paisa)<input name="discount" type="number" min="0" defaultValue={parsed.discountPaisa} /></label>
+        <label>Price (৳)<input name="manualPrice" type="number" min="0" step="0.01" /></label>
+        <label>Delivery charge (৳)<input name="delivery" type="number" min="0" step="0.01" defaultValue={paisaToTakaInput(parsed.deliveryChargePaisa)} /></label>
+        <label>Seller delivery cost (৳)<input name="deliveryCost" type="number" min="0" step="0.01" defaultValue={paisaToTakaInput(parsed.deliveryCostPaisa || 0)} /></label>
+        <label>Discount (৳)<input name="discount" type="number" min="0" step="0.01" defaultValue={paisaToTakaInput(parsed.discountPaisa)} /></label>
       </div>
       {risk && <div className="risk-card"><strong>Customer risk: {risk.label}</strong><span>{risk.returnedOrders} returns / {risk.completedOrders} completed · {Math.round(risk.returnRate * 100)}%</span></div>}
       <div className="parsed-items">{parsed.items.map((item, index) => <div key={`${item.name}-${index}`} className={!item.matched ? "parsed-item unmatched" : "parsed-item"}>
-        <span>{item.name} · ×{item.quantity}</span><small>{item.matched ? "Matched catalog product" : "Unmatched — confirm or add manually"}</small></div>)}</div>
+        <span>{item.name} · ×{item.quantity}</span>
+        {item.productId && variants.some((variant) => variant.product_id === item.productId) && <label>Variant
+          <select value={variantSelections[item.productId] || ""} onChange={(event) =>
+            setVariantSelections({ ...variantSelections, [item.productId!]: event.target.value })}>
+            <option value="">No variant</option>{variants.filter((variant) => variant.product_id === item.productId).map((variant) =>
+              <option key={variant.id} value={variant.id}>{[variant.size, variant.color].filter(Boolean).join(" / ") || variant.sku} · stock {variant.stock}</option>)}
+          </select></label>}
+        <small>{item.matched ? "Matched catalog product" : "Unmatched — confirm or add manually"}</small></div>)}</div>
       <div className="form-actions"><button type="button" className="quiet" onClick={() => { setParsed(null); setEditingOrder(null); setChat(""); }}>{t.cancel}</button>
         <button className="primary" disabled={busy}>{busy ? t.saving : editingOrder ? "Update order" : t.save}</button></div>
     </form>}
     {selectedOrder && <div className="card form-stack"><div className="page-heading"><h2>Order detail</h2>
       <button className="quiet" onClick={() => setSelectedOrder(null)}>Close</button></div>
       <p><strong>{String(selectedOrder.customer_name)}</strong> · {String(selectedOrder.customer_phone)} · {String(selectedOrder.status)}</p>
+      <form className="form-row" onSubmit={(event) => void saveCourier(event)}>
+        <label>Courier<input name="courierName" maxLength={120} defaultValue={String(selectedOrder.courier_name || "")} /></label>
+        <label>Tracking number<input name="trackingNumber" maxLength={120} defaultValue={String(selectedOrder.tracking_number || "")} /></label>
+        <button className="secondary">Save tracking</button>
+      </form>
       <div className="parsed-items">{(selectedOrder.items as Record<string, unknown>[]).map((item, index) =>
         <div key={`${String(item.product_name)}-${index}`} className="parsed-item"><span>{String(item.product_name)} × {String(item.quantity)}</span>
-          <small>{money(Number(item.unit_price_paisa))} paisa</small></div>)}</div>
+          <small>{formatPaisa(Number(item.unit_price_paisa))} ৳</small></div>)}</div>
       <div className="parsed-items">{(selectedOrder.history as Record<string, unknown>[]).map((item, index) =>
         <small key={`${String(item.new_status)}-${index}`}>{String(item.new_status)} · {String(item.changed_at)}</small>)}</div>
     </div>}
@@ -505,10 +714,10 @@ function Orders({ user, products: _products, t }: { user: User; products: Produc
       <label>From<input type="date" value={fromDate} onChange={(event) => { setFromDate(event.target.value); setOrderPage(0); }} /></label>
       <label>To<input type="date" value={toDate} onChange={(event) => { setToDate(event.target.value); setOrderPage(0); }} /></label>
     </div>
-    <div className="card table-card"><div className="table-scroll"><table><thead><tr><th>Customer</th><th>{t.status}</th><th>Total (paisa)</th><th>Actions</th></tr></thead>
+    <div className="card table-card"><div className="table-scroll"><table><thead><tr><th>Customer</th><th>{t.status}</th><th>Total (৳)</th><th>Actions</th></tr></thead>
       <tbody>{orders.map((order) => <tr key={order.id}><td><button className="text-button inline-button" onClick={() => void viewOrder(order)}>{order.customer_name}</button><small>{order.customer_phone}</small></td>
         <td><span className="status-pill">{order.status}</span></td>
-        <td>{money(order.subtotal_paisa - order.discount_paisa + order.delivery_charge_paisa)}</td>
+        <td>{formatPaisa(order.subtotal_paisa - order.discount_paisa + order.delivery_charge_paisa)}</td>
         <td className="actions"><button className="small-button" onClick={() => void viewOrder(order)}>Details</button>
           {order.status === "PENDING" && <button className="small-button" onClick={() => void viewOrder(order, true)}>Edit</button>}
           <button className="small-button" onClick={() => void printSlip(order)}>{t.print}</button>

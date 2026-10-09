@@ -1,7 +1,20 @@
 import type { User } from "firebase/auth";
 
 const baseUrl = import.meta.env.VITE_API_BASE_URL || "http://localhost:8080/api/v1";
+export const localMode = import.meta.env.VITE_LOCAL_MODE === "true";
 let activeShopId = "";
+
+export function getLocalAuthToken() {
+  return localStorage.getItem("orderbhai.localAuthToken") || "";
+}
+
+export function setLocalAuthToken(token: string) {
+  localStorage.setItem("orderbhai.localAuthToken", token);
+}
+
+export function clearLocalAuthToken() {
+  localStorage.removeItem("orderbhai.localAuthToken");
+}
 
 export function setActiveShop(id: string) {
   activeShopId = id;
@@ -13,15 +26,25 @@ export function getActiveShop() {
   return activeShopId || localStorage.getItem("orderbhai.shopId") || "";
 }
 
-export async function api<T>(user: User, path: string, init: RequestInit = {}): Promise<T> {
-  const token = await user.getIdToken();
+export async function api<T>(user: User | null, path: string, init: RequestInit = {}): Promise<T> {
+  if (!localMode && !user) throw new Error("Sign in is required");
   const headers = new Headers(init.headers);
-  headers.set("Authorization", `Bearer ${token}`);
+  if (user) {
+    const token = await user.getIdToken();
+    headers.set("Authorization", `Bearer ${token}`);
+  }
+  if (localMode && !user) {
+    const token = getLocalAuthToken();
+    if (token) headers.set("Authorization", `Bearer ${token}`);
+  }
   headers.set("Content-Type", "application/json");
   const shopId = getActiveShop();
   if (shopId) headers.set("X-Shop-Id", shopId);
   const response = await fetch(`${baseUrl}${path}`, { ...init, headers });
   if (response.status === 204) return undefined as T;
+  if (response.ok && response.headers.get("content-type")?.includes("text/csv")) {
+    return await response.text() as T;
+  }
   const body = await response.json().catch(() => null) as
     | { code?: string; message?: string; fieldErrors?: Record<string, string> }
     | T

@@ -3,6 +3,8 @@ package com.orderbhai.common;
 import jakarta.validation.ConstraintViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.BadSqlGrammarException;
@@ -18,6 +20,7 @@ import java.util.Map;
 
 @RestControllerAdvice
 public class ApiExceptionHandler {
+    private static final Logger logger = LoggerFactory.getLogger(ApiExceptionHandler.class);
     @ExceptionHandler(ApiException.class)
     ResponseEntity<Map<String, Object>> handleApiException(ApiException exception) {
         return response(exception.status(), exception.code(), exception.getMessage(), Map.of());
@@ -54,6 +57,7 @@ public class ApiExceptionHandler {
 
     @ExceptionHandler(BadSqlGrammarException.class)
     ResponseEntity<Map<String, Object>> handleDatabase(BadSqlGrammarException exception) {
+        logger.error("A database query failed", exception);
         return response(HttpStatus.INTERNAL_SERVER_ERROR, "DATABASE_ERROR", "The request could not be completed", Map.of());
     }
 

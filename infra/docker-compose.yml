@@ -20,6 +20,7 @@ services:
       context: ../api
     environment:
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/orderbhai
+      SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-local}
       DATABASE_USERNAME: ${DATABASE_USERNAME:-orderbhai}
       DATABASE_PASSWORD: ${DATABASE_PASSWORD:-orderbhai}
       FIREBASE_PROJECT_ID: ${FIREBASE_PROJECT_ID:-local-development}
@@ -31,6 +32,12 @@ services:
       LLM_CHAT_COMPLETIONS_URL: ${LLM_CHAT_COMPLETIONS_URL:-}
       LLM_API_KEY: ${LLM_API_KEY:-}
       LLM_MODEL: ${LLM_MODEL:-}
+      BREVO_API_KEY: ${BREVO_API_KEY:-}
+      MAIL_FROM_EMAIL: ${MAIL_FROM_EMAIL:-}
+      MAIL_FROM_NAME: ${MAIL_FROM_NAME:-OrderBhai}
+      WEB_APP_URL: ${WEB_APP_URL:-http://localhost:5173}
+      SHARED_RISK_SALT: ${SHARED_RISK_SALT:-}
+      APP_ADMIN_EMAILS: ${APP_ADMIN_EMAILS:-}
     ports:
       - "8080:8080"
     depends_on:
@@ -38,7 +45,7 @@ services:
         condition: service_healthy
 
   web:
-    image: node:20-alpine
+    image: node:22-alpine
     working_dir: /app
     command: sh -c "npm ci && npm run dev -- --host 0.0.0.0"
     volumes:
@@ -46,6 +53,7 @@ services:
       - orderbhai-web-node-modules:/app/node_modules
     environment:
       VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://localhost:8080/api/v1}
+      VITE_LOCAL_MODE: ${VITE_LOCAL_MODE:-true}
       VITE_FIREBASE_API_KEY: ${VITE_FIREBASE_API_KEY:-}
       VITE_FIREBASE_AUTH_DOMAIN: ${VITE_FIREBASE_AUTH_DOMAIN:-}
       VITE_FIREBASE_PROJECT_ID: ${VITE_FIREBASE_PROJECT_ID:-}

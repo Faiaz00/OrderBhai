@@ -4,6 +4,7 @@ import com.orderbhai.common.ApiException;
 import com.orderbhai.common.TenantService;
 import com.orderbhai.customer.CustomerRisk;
 import com.orderbhai.customer.PhoneNumber;
+import com.orderbhai.platform.NotificationService;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.Max;
@@ -32,19 +33,21 @@ public class ProductCustomerController {
     private static final long MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
     private final JdbcTemplate jdbc;
     private final TenantService tenants;
+    private final NotificationService notifications;
     private final String cloudName;
     private final String cloudApiKey;
     private final String cloudSecret;
     private final String cloudUploadPreset;
 
     public ProductCustomerController(
-            JdbcTemplate jdbc, TenantService tenants,
+            JdbcTemplate jdbc, TenantService tenants, NotificationService notifications,
             @Value("${app.cloudinary.cloud-name:}") String cloudName,
             @Value("${app.cloudinary.api-key:}") String cloudApiKey,
             @Value("${app.cloudinary.api-secret:}") String cloudSecret,
             @Value("${app.cloudinary.upload-preset:}") String cloudUploadPreset) {
         this.jdbc = jdbc;
         this.tenants = tenants;
+        this.notifications = notifications;
         this.cloudName = cloudName;
         this.cloudApiKey = cloudApiKey;
         this.cloudSecret = cloudSecret;
@@ -76,6 +79,7 @@ public class ProductCustomerController {
                 """, id, shopId, request.name().trim(), blankToNull(request.sku()),
                 request.sellingPricePaisa(), request.costPricePaisa(), request.stock(),
                 request.lowStockThreshold(), blankToNull(request.photoUrl()));
+        notifyLowStock(shopId, request, id);
         return jdbc.queryForMap("select id, name, sku, selling_price_paisa, cost_price_paisa, stock, " +
                 "low_stock_threshold, photo_url from products where id = ? and shop_id = ?", id, shopId);
     }
@@ -95,6 +99,7 @@ public class ProductCustomerController {
         if (updated == 0) {
             throw new ApiException(HttpStatus.NOT_FOUND, "PRODUCT_NOT_FOUND", "Product not found");
         }
+        notifyLowStock(shopId, request, id);
         return jdbc.queryForMap("select id, name, sku, selling_price_paisa, cost_price_paisa, stock, " +
                 "low_stock_threshold, photo_url from products where id = ? and shop_id = ?", id, shopId);
     }
@@ -184,6 +189,12 @@ public class ProductCustomerController {
 
     private static String blankToNull(String value) {
         return value == null || value.isBlank() ? null : value.trim();
+    }
+
+    private void notifyLowStock(UUID shopId, ProductRequest request, UUID productId) {
+        if (request.stock() <= request.lowStockThreshold()) {
+            notifications.sendLowStockAlert(shopId, productId, request.name().trim(), request.stock(), request.lowStockThreshold());
+        }
     }
 
     private static String sha1(String value) {

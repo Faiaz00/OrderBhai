@@ -41,3 +41,13 @@ app:
     endpoint: ${LLM_CHAT_COMPLETIONS_URL:}
     api-key: ${LLM_API_KEY:}
     model: ${LLM_MODEL:}
+  shared-risk:
+    salt: ${SHARED_RISK_SALT:}
+  brevo:
+    api-key: ${BREVO_API_KEY:}
+  mail:
+    from-email: ${MAIL_FROM_EMAIL:}
+    from-name: ${MAIL_FROM_NAME:OrderBhai}
+  web-url: ${WEB_APP_URL:http://localhost:5173}
+  admin:
+    emails: ${APP_ADMIN_EMAILS:}

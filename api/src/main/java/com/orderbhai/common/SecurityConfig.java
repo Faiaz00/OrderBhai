@@ -3,6 +3,7 @@ package com.orderbhai.common;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Profile;
 import org.springframework.security.oauth2.core.DelegatingOAuth2TokenValidator;
 import org.springframework.security.oauth2.core.OAuth2TokenValidator;
 import org.springframework.security.oauth2.core.OAuth2Error;
@@ -21,6 +22,7 @@ import java.util.List;
 import java.util.Arrays;
 
 @Configuration
+@Profile("!local")
 public class SecurityConfig {
     @Bean
     JwtDecoder jwtDecoder(@Value("${FIREBASE_PROJECT_ID:local-development}") String projectId) {
@@ -32,9 +34,14 @@ public class SecurityConfig {
                         ? org.springframework.security.oauth2.core.OAuth2TokenValidatorResult.success()
                         : org.springframework.security.oauth2.core.OAuth2TokenValidatorResult.failure(
                                 new OAuth2Error("invalid_token", "Token audience does not match Firebase project", null));
+        OAuth2TokenValidator<Jwt> emailVerifiedValidator = jwt ->
+                Boolean.TRUE.equals(jwt.getClaim("email_verified"))
+                        ? org.springframework.security.oauth2.core.OAuth2TokenValidatorResult.success()
+                        : org.springframework.security.oauth2.core.OAuth2TokenValidatorResult.failure(
+                                new OAuth2Error("invalid_token", "Verify the account email before using the API", null));
         decoder.setJwtValidator(new DelegatingOAuth2TokenValidator<>(
                 JwtValidators.createDefaultWithIssuer("https://securetoken.google.com/" + projectId),
-                audienceValidator));
+                audienceValidator, emailVerifiedValidator));
         return decoder;
     }
 
