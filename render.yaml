@@ -51,7 +51,6 @@ services:
     buildCommand: npm ci && npm run build
     staticPublishPath: dist
     plan: free
-    region: singapore
     routes:
       - type: rewrite
         source: /*
