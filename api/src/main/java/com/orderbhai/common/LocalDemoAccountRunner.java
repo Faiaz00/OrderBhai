@@ -2,6 +2,7 @@ package com.orderbhai.common;
 
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -12,6 +13,7 @@ import java.util.UUID;
 
 @Component
 @Profile("local")
+@ConditionalOnProperty(prefix = "app.auth", name = "demo-account-enabled", havingValue = "true", matchIfMissing = true)
 public class LocalDemoAccountRunner implements ApplicationRunner {
     private static final String DEMO_UID = "local:orderbhai-demo";
     private static final String DEMO_EMAIL = "demo@orderbhai.local";

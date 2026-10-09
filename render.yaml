@@ -37,8 +37,10 @@ services:
         fromDatabase:
           name: orderbhai-staging-db
           property: password
-      - key: FIREBASE_PROJECT_ID
-        sync: false
+      - key: SPRING_PROFILES_ACTIVE
+        value: local
+      - key: APP_AUTH_DEMO_ACCOUNT_ENABLED
+        value: "false"
       - key: CORS_ALLOWED_ORIGINS
         value: https://orderbhai-web.onrender.com
       - key: WEB_APP_URL
@@ -58,12 +60,4 @@ services:
       - key: VITE_API_BASE_URL
         value: https://orderbhai-api.onrender.com/api/v1
       - key: VITE_LOCAL_MODE
-        value: "false"
-      - key: VITE_FIREBASE_API_KEY
-        sync: false
-      - key: VITE_FIREBASE_AUTH_DOMAIN
-        sync: false
-      - key: VITE_FIREBASE_PROJECT_ID
-        sync: false
-      - key: VITE_FIREBASE_APP_ID
-        sync: false
+        value: "true"
